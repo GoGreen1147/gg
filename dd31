@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GreenFlow POS</title>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>body { font-family: system-ui; }</style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    <div id="app" class="p-4 pb-24">
+        <!-- POS Screen -->
+        <div id="pos-screen">
+            <h1 class="text-2xl font-bold mb-4 text-green-700">Quick Sale</h1>
+            <input id="customer-name" placeholder="Customer Name" class="w-full p-3 mb-2 border rounded">
+            <input id="customer-phone" placeholder="Phone" class="w-full p-3 mb-4 border rounded">
+            <div class="grid grid-cols-2 gap-3 mb-6">
+                <button onclick="addItem('Mow & Edge', 85, 32, 'labor')" class="bg-green-600 text-white p-4 rounded-lg font-semibold">Mow & Edge<br/>$85</button>
+                <button onclick="addItem('Mulch (per yard)', 55, 28, 'material')" class="bg-green-600 text-white p-4 rounded-lg font-semibold">Mulch<br/>$55</button>
+                <button onclick="addItem('Japanese Maple 6\'', 350, 180, 'plant')" class="bg-green-600 text-white p-4 rounded-lg font-semibold">Maple Tree<br/>$350</button>
+                <button onclick="addItem('Bed Cleanup', 220, 85, 'labor')" class="bg-green-600 text-white p-4 rounded-lg font-semibold">Bed Cleanup<br/>$220</button>
+            </div>
+            <div id="cart" class="bg-white rounded-lg p-4 mb-4"></div>
+            <button onclick="checkout()" class="w-full bg-blue-600 text-white py-4 rounded-lg text-xl mb-3">Charge & Create Invoice</button>
+            <button id="materials-btn" onclick="generateMaterials()" class="w-full bg-purple-600 text-white py-4 rounded-lg text-xl" style="display:none;">Send Materials List to Crew (PDF)</button>
+        </div>
+
+        <!-- Materials Screen -->
+        <div id="materials-screen" style="display:none;" class="max-w-4xl mx-auto p-4">
+            <button onclick="backToPos()" class="mb-4 bg-gray-600 text-white px-4 py-2 rounded">← Back</button>
+            <h1 class="text-3xl font-bold mb-6 text-green-700">Materials Needed</h1>
+            <div id="takeoff-table" class="bg-white rounded-xl shadow-lg p-8"></div>
+        </div>
+    </div>
+
+    <script>
+        let cart = []; let lastJobId = null; const API_BASE = '/api';  // Railway proxies /api to backend
+
+        function addItem(desc, sell, cost, type) {
+            cart.push({desc, sell, cost, type, qty: 1});
+            updateCart();
+        }
+
+        function updateCart() {
+            const cartEl = document.getElementById('cart');
+            cartEl.innerHTML = cart.map((item, i) => `
+                <div class="flex justify-between py-2 border-b">
+                    <span>${item.qty}× ${item.desc}</span>
+                    <span>$${item.qty * item.sell}</span>
+                </div>
+            `).join('') + `<div class="text-xl font-bold mt-4">Total: $${cart.reduce((sum, i) => sum + i.qty * i.sell, 0)}</div>`;
+        }
+
+        async function checkout() {
+            const name = document.getElementById('customer-name').value;
+            const phone = document.getElementById('customer-phone').value;
+            if (!name || cart.length === 0) return alert('Add customer & items first!');
+
+            try {
+                const custRes = await axios.post(`${API_BASE}/customers`, {name, phone, email: '', address: ''});
+                const jobRes = await axios.post(`${API_BASE}/jobs`, {
+                    customer_id: custRes.data.id,
+                    title: "On-site Service",
+                    line_items: cart.map(i => ({description: i.desc, qty: i.qty, cost_price: i.cost, sell_price: i.sell, type: i.type}))
+                });
+                lastJobId = jobRes.data.job_id;
+                alert(`Invoice created! Total: $${jobRes.data.total} | Margin: ${jobRes.data.profit_margin_%}%`);
+                cart = []; updateCart();
+                document.getElementById('materials-btn').style.display = 'block';
+            } catch (e) { alert('Error: ' + e.message); }
+        }
+
+        async function generateMaterials() {
+            if (!lastJobId) return;
+            try {
+                const res = await axios.get(`${API_BASE}/jobs/${lastJobId}/materials-takeoff`);
+                showTakeoff(res.data);
+                const sendRes = await axios.post(`${API_BASE}/jobs/${lastJobId}/send-materials-pdf`);
+                alert(sendRes.data.status);
+            } catch (e) { alert('Error: ' + e.message); }
+        }
+
+        function showTakeoff(takeoff) {
+            document.getElementById('pos-screen').style.display = 'none';
+            document.getElementById('materials-screen').style.display = 'block';
+            const table = document.getElementById('takeoff-table');
+            table.innerHTML = `
+                <h2 class="text-2xl font-semibold mb-6">Job #${lastJobId.slice(0,8).toUpperCase()}</h2>
+                <table class="w-full border-collapse">
+                    <thead><tr class="bg-green-600 text-white"><th class="p-4 text-left">Material</th><th class="p-4 text-center">Qty</th><th class="p-4 text-center">Unit</th><th class="p-4 text-right">Est. Cost</th><th class="p-4">Notes</th></tr></thead>
+                    <tbody>${takeoff.map(i => `<tr class="border-b hover:bg-gray-50"><td class="p-4 font-medium">${i.material}</td><td class="p-4 text-center">${i.qty_ordered}</td><td class="p-4 text-center">${i.unit}</td><td class="p-4 text-right">$${i.total_cost}</td><td class="p-4 text-gray-600 text-sm">${i.notes || '-'}</td></tr>`).join('')}</tbody>
+                    <tfoot><tr class="font-bold text-lg"><td colspan="3" class="p-4 text-right">Total Est. Material Cost:</td><td class="p-4 text-right">$${takeoff.reduce((sum, i) => sum + i.total_cost, 0).toFixed(2)}</td><td></td></tr></tfoot>
+                </table>
+                <div class="mt-10 text-sm text-gray-600"><p>Generated on ${new Date().toLocaleDateString()} by GreenFlow POS</p><p class="mt-2">Includes 5–10% waste factor.</p></div>
+            `;
+        }
+
+        function backToPos() {
+            document.getElementById('materials-screen').style.display = 'none';
+            document.getElementById('pos-screen').style.display = 'block';
+        }
+    </script>
+</body>
+</html>
